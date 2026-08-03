@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Linux.do Auto Reader
 // @namespace    https://linux.do/
-// @version      2.0.0
-// @description  自动浏览 Linux.do 帖子，支持可配置列表路径、每轮数量、停留时间和滚动参数，并使用动画帧实现更顺滑的滚动。
+// @version      1.4.0
+// @description  自动浏览 Linux.do 未读帖子，支持每轮数量、随机停留、随机滚动、数据看板、主题、折叠和拖拽。
 // @match        https://linux.do/*
 // @grant        none
 // ==/UserScript==
@@ -11,26 +11,20 @@
   'use strict';
 
   const CONFIG = {
-    defaultListPaths: ['/new'],
+    // 如果你希望按 /new 扫描，把这里改成 ['/new']。
+    listPaths: ['/hot'],
     defaultReviewWaitMs: 5000,
     defaultBatchLimit: 10,
     minBatchLimit: 1,
     maxBatchLimit: 999,
     minReviewWaitMs: 1000,
     maxReviewWaitMs: 60000,
-    defaultScrollPasses: 20,
-    minConfigScrollPasses: 1,
-    maxConfigScrollPasses: 999,
-    defaultScrollStepPx: 320,
-    minConfigScrollStepPx: 10,
-    maxConfigScrollStepPx: 5000,
-    scrollAnimationDurationMs: 1200,
-    minScrollPauseMs: 1800,
-    maxScrollPauseMs: 2400,
-    bottomThresholdPx: 24,
-    pageStableTimeoutMs: 5000,
-    pageStableCheckMs: 250,
-    pageStableRequiredChecks: 3,
+    minScrollStepPx: 220,
+    maxScrollStepPx: 420,
+    minScrollIntervalMs: 1400,
+    maxScrollIntervalMs: 2600,
+    minScrollPasses: 25,
+    maxScrollPasses: 45,
     minFinalPauseMs: 2500,
     maxFinalPauseMs: 5500,
     pageReadyTimeoutMs: 15000,
@@ -56,16 +50,9 @@
   let waitHintEl;
   let batchInputEl;
   let batchHintEl;
-  let listPathsInputEl;
-  let listPathsHintEl;
-  let scrollPassesInputEl;
-  let scrollPassesHintEl;
-  let scrollStepInputEl;
-  let scrollStepHintEl;
   let themeToggleEl;
   let collapseToggleEl;
   let panelBodyEl;
-  const inputSaveTimers = new Map();
 
   bootstrap();
 
@@ -79,9 +66,6 @@
       reviewWaitMs: CONFIG.defaultReviewWaitMs,
       batchLimit: CONFIG.defaultBatchLimit,
       batchViewed: 0,
-      listPaths: [...CONFIG.defaultListPaths],
-      scrollPasses: CONFIG.defaultScrollPasses,
-      scrollStepPx: CONFIG.defaultScrollStepPx,
       theme: 'dark',
       collapsed: false,
       panelPosition: null,
@@ -124,15 +108,6 @@
       state.batchViewed = 0;
     }
     state.batchViewed = Math.max(0, Math.round(state.batchViewed));
-    state.listPaths = normalizeListPaths(state.listPaths);
-    if (typeof state.scrollPasses !== 'number' || Number.isNaN(state.scrollPasses)) {
-      state.scrollPasses = CONFIG.defaultScrollPasses;
-    }
-    state.scrollPasses = clamp(Math.round(state.scrollPasses), CONFIG.minConfigScrollPasses, CONFIG.maxConfigScrollPasses);
-    if (typeof state.scrollStepPx !== 'number' || Number.isNaN(state.scrollStepPx)) {
-      state.scrollStepPx = CONFIG.defaultScrollStepPx;
-    }
-    state.scrollStepPx = clamp(Math.round(state.scrollStepPx), CONFIG.minConfigScrollStepPx, CONFIG.maxConfigScrollStepPx);
     if (!['dark', 'light'].includes(state.theme)) state.theme = 'dark';
     if (typeof state.collapsed !== 'boolean') state.collapsed = false;
     if (!isValidPanelPosition(state.panelPosition)) {
@@ -223,45 +198,24 @@
       syncUi();
     }
 
-    updateStatus(`等待页面稳定 | 本轮 ${state.batchViewed}/${state.batchLimit}`);
-    await waitForPageStable();
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    await wait(450);
 
-    window.scrollTo(0, 0);
-    await wait(250);
-
-    /*
-     * 这里明确读取页面配置：
-     * - state.scrollPasses：页面中“滚动次数”
-     * - state.scrollStepPx：页面中“滚动高度”
-     *
-     * 每次动画的目标距离都会使用当前 state.scrollStepPx，
-     * 因此修改页面输入框后，下一次滚动就会采用新高度。
-     */
-    const passes = state.scrollPasses;
-
+    const passes = randomInt(CONFIG.minScrollPasses, CONFIG.maxScrollPasses);
     for (let i = 0; i < passes && state.running; i += 1) {
-      const maxScrollTop = getMaxScrollTop();
-      const remainingPx = Math.max(0, maxScrollTop - window.scrollY);
-
-      if (remainingPx <= CONFIG.bottomThresholdPx) break;
-
-      const configuredStepPx = state.scrollStepPx;
-      const actualStepPx = Math.min(configuredStepPx, remainingPx);
-      const targetTop = Math.min(maxScrollTop, window.scrollY + actualStepPx);
-
-      updateStatus(
-        `滚动 ${i + 1}/${passes} | 本次 ${Math.round(actualStepPx)}px | 配置 ${configuredStepPx}px`,
+      const stepPx = randomInt(CONFIG.minScrollStepPx, CONFIG.maxScrollStepPx);
+      const intervalMs = randomInt(CONFIG.minScrollIntervalMs, CONFIG.maxScrollIntervalMs);
+      const nextTop = Math.min(
+        document.documentElement.scrollHeight,
+        window.scrollY + stepPx,
       );
 
-      await animateScrollTo(targetTop, CONFIG.scrollAnimationDurationMs);
+      window.scrollTo({ top: nextTop, behavior: 'smooth' });
+      await wait(intervalMs);
 
-      if (!state.running) break;
-
-      // 图片或懒加载内容可能改变页面高度，因此每轮后重新计算底部位置。
-      const latestMaxScrollTop = getMaxScrollTop();
-      if (latestMaxScrollTop - window.scrollY <= CONFIG.bottomThresholdPx) break;
-
-      await wait(randomInt(CONFIG.minScrollPauseMs, CONFIG.maxScrollPauseMs));
+      if (nextTop >= document.documentElement.scrollHeight - window.innerHeight - 20) {
+        break;
+      }
     }
 
     const reviewWaitMs = randomAround(state.reviewWaitMs, 0.25, CONFIG.minReviewWaitMs, CONFIG.maxReviewWaitMs);
@@ -293,12 +247,12 @@
   }
 
   function pickListUrl() {
-    const path = state.listPaths[0] || CONFIG.defaultListPaths[0] || '/new';
+    const path = CONFIG.listPaths[0] || '/unseen';
     return new URL(path, location.origin).href;
   }
 
   function isListPage() {
-    return state.listPaths.some((path) => location.pathname === path || location.pathname.startsWith(`${path}/`));
+    return CONFIG.listPaths.some((path) => location.pathname === path || location.pathname.startsWith(`${path}/`));
   }
 
   function isTopicPage() {
@@ -390,7 +344,7 @@
     updateStatus('已清空浏览记录和统计');
   }
 
-  function setReviewWaitMs(rawValue, silent = false) {
+  function setReviewWaitMs(rawValue) {
     const parsedSeconds = Number.parseInt(String(rawValue), 10);
     const nextValue = Number.isFinite(parsedSeconds)
       ? clamp(parsedSeconds * 1000, CONFIG.minReviewWaitMs, CONFIG.maxReviewWaitMs)
@@ -398,57 +352,17 @@
     state.reviewWaitMs = nextValue;
     saveState();
     syncUi();
-    if (!silent) updateStatus(`停留时间已设置为 ${formatWaitMs(nextValue)}`);
+    updateStatus(`停留时间已设置为 ${formatWaitMs(nextValue)}`);
   }
 
-  function setBatchLimit(rawValue, silent = false) {
+  function setBatchLimit(rawValue) {
     const parsed = Number.parseInt(String(rawValue), 10);
     state.batchLimit = Number.isFinite(parsed)
       ? clamp(parsed, CONFIG.minBatchLimit, CONFIG.maxBatchLimit)
       : state.batchLimit;
     saveState();
     syncUi();
-    if (!silent) updateStatus(`每轮浏览数量已设置为 ${state.batchLimit} 篇`);
-  }
-
-  function setListPaths(rawValue, silent = false) {
-    const nextPaths = normalizeListPaths(rawValue);
-    const changed = nextPaths.join('|') !== state.listPaths.join('|');
-
-    state.listPaths = nextPaths;
-    if (changed) {
-      state.listUrl = '';
-      state.pendingTopicId = '';
-    }
-
-    saveState();
-    syncUi();
-    if (!silent) updateStatus(`列表路径已设置为 ${nextPaths.join('、')}`);
-
-    if (changed && state.running && isListPage()) {
-      const target = pickListUrl();
-      if (target && location.href !== target) location.href = target;
-    }
-  }
-
-  function setScrollPasses(rawValue, silent = false) {
-    const parsed = Number.parseInt(String(rawValue), 10);
-    state.scrollPasses = Number.isFinite(parsed)
-      ? clamp(parsed, CONFIG.minConfigScrollPasses, CONFIG.maxConfigScrollPasses)
-      : state.scrollPasses;
-    saveState();
-    syncUi();
-    if (!silent) updateStatus(`每篇滚动次数已设置为 ${state.scrollPasses} 次`);
-  }
-
-  function setScrollStepPx(rawValue, silent = false) {
-    const parsed = Number.parseInt(String(rawValue), 10);
-    state.scrollStepPx = Number.isFinite(parsed)
-      ? clamp(parsed, CONFIG.minConfigScrollStepPx, CONFIG.maxConfigScrollStepPx)
-      : state.scrollStepPx;
-    saveState();
-    syncUi();
-    if (!silent) updateStatus(`每次滚动高度已设置为 ${state.scrollStepPx}px`);
+    updateStatus(`每轮浏览数量已设置为 ${state.batchLimit} 篇`);
   }
 
   function toggleTheme() {
@@ -466,15 +380,9 @@
     if (totalEl) totalEl.textContent = String(state.totalViewed);
     if (visitedEl) visitedEl.textContent = String(visited.size);
     if (waitInputEl) waitInputEl.value = String(Math.round(state.reviewWaitMs / 1000));
-    if (waitHintEl) waitHintEl.textContent = `基础停留 ${formatWaitMs(state.reviewWaitMs)}，自动保存，实际随机浮动约 ±25%`;
+    if (waitHintEl) waitHintEl.textContent = `基础停留 ${formatWaitMs(state.reviewWaitMs)}，实际会随机浮动约 ±25%`;
     if (batchInputEl) batchInputEl.value = String(state.batchLimit);
-    if (batchHintEl) batchHintEl.textContent = `自动保存 | 本轮 ${state.batchViewed}/${state.batchLimit} 篇`;
-    if (listPathsInputEl) listPathsInputEl.value = state.listPaths.join(', ');
-    if (listPathsHintEl) listPathsHintEl.textContent = `当前扫描：${state.listPaths.join('、')}，修改后自动保存`;
-    if (scrollPassesInputEl) scrollPassesInputEl.value = String(state.scrollPasses);
-    if (scrollPassesHintEl) scrollPassesHintEl.textContent = `已生效 | 每篇最多 ${state.scrollPasses} 次`;
-    if (scrollStepInputEl) scrollStepInputEl.value = String(state.scrollStepPx);
-    if (scrollStepHintEl) scrollStepHintEl.textContent = `已生效 | 每次目标滚动 ${state.scrollStepPx}px`;
+    if (batchHintEl) batchHintEl.textContent = `本轮进度 ${state.batchViewed}/${state.batchLimit} 篇`;
     if (themeToggleEl) themeToggleEl.textContent = state.theme === 'dark' ? '切到浅色' : '切到深色';
     if (collapseToggleEl) {
       collapseToggleEl.textContent = state.collapsed ? '展开' : '折叠';
@@ -513,7 +421,7 @@
           right: 16px;
           bottom: 16px;
           z-index: ${CONFIG.uiZIndex};
-          width: min(360px, calc(100vw - 20px));
+          width: min(320px, calc(100vw - 24px));
           max-width: calc(100vw - ${CONFIG.panelViewportGapPx * 2}px);
           color: var(--panel-text);
           background:
@@ -552,8 +460,8 @@
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 8px;
-          padding: 9px 10px 7px;
+          gap: 12px;
+          padding: 14px 14px 10px;
           cursor: grab;
           touch-action: none;
           user-select: none;
@@ -561,7 +469,7 @@
         #${CONFIG.panelId} .header-actions {
           display: flex;
           align-items: center;
-          gap: 6px;
+          gap: 8px;
           flex-shrink: 0;
         }
         #${CONFIG.panelId} .title {
@@ -590,13 +498,13 @@
           background: var(--panel-bg-soft);
           color: var(--panel-text);
           border-radius: 6px;
-          padding: 5px 8px;
+          padding: 6px 10px;
           cursor: pointer;
           white-space: nowrap;
           line-height: 1.2;
         }
         #${CONFIG.panelId}[data-collapsed="true"] .header {
-          padding: 7px 9px;
+          padding: 10px 12px;
         }
         #${CONFIG.panelId}[data-collapsed="true"] .title span {
           display: none;
@@ -613,14 +521,14 @@
         #${CONFIG.panelId} .grid {
           display: grid;
           grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 7px;
-          padding: 0 10px 7px;
+          gap: 10px;
+          padding: 0 14px 12px;
         }
         #${CONFIG.panelId} .metric {
           background: var(--panel-bg-soft);
           border: 1px solid var(--panel-border);
           border-radius: 6px;
-          padding: 7px 9px;
+          padding: 10px 12px;
           min-height: 78px;
         }
         #${CONFIG.panelId} .metric-label {
@@ -628,121 +536,70 @@
           color: var(--panel-muted);
         }
         #${CONFIG.panelId} .metric-value {
-          margin-top: 3px;
-          font-size: 20px;
+          margin-top: 8px;
+          font-size: 24px;
           font-weight: 700;
           color: var(--panel-accent);
         }
         #${CONFIG.panelId} .section {
-          padding: 0 10px 7px;
-        }
-        #${CONFIG.panelId} .settings-grid {
-          display: grid;
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 7px;
-          padding: 0 10px 7px;
-        }
-        #${CONFIG.panelId} .settings-grid .section {
-          padding: 0;
-          min-width: 0;
-        }
-        #${CONFIG.panelId} .settings-grid .section-card {
-          height: 100%;
-          min-width: 0;
-        }
-        #${CONFIG.panelId} .settings-grid .section.full-width {
-          grid-column: 1 / -1;
-        }
-        #${CONFIG.panelId} .settings-grid .field-row {
-          grid-template-columns: 1fr;
-          gap: 5px;
-          align-items: stretch;
-        }
-        #${CONFIG.panelId} .settings-grid input[type="number"],
-        #${CONFIG.panelId} .settings-grid input[type="text"] {
-          width: 100%;
-        }
-        #${CONFIG.panelId} .settings-grid .hint {
-          line-height: 1.35;
-          min-height: 30px;
-        }
-        #${CONFIG.panelId} .settings-grid .full-width .field-row {
-          grid-template-columns: 1fr 150px;
-          align-items: center;
-        }
-        #${CONFIG.panelId} .settings-grid .full-width .hint {
-          min-height: 0;
-        }
-        @media (max-width: 330px) {
-          #${CONFIG.panelId} .settings-grid {
-            grid-template-columns: 1fr;
-          }
-          #${CONFIG.panelId} .settings-grid .section.full-width {
-            grid-column: auto;
-          }
-          #${CONFIG.panelId} .settings-grid .full-width .field-row {
-            grid-template-columns: 1fr;
-          }
+          padding: 0 14px 12px;
         }
         #${CONFIG.panelId} .section-card {
           background: var(--panel-bg-soft);
           border: 1px solid var(--panel-border);
           border-radius: 6px;
-          padding: 8px 9px;
+          padding: 12px;
         }
         #${CONFIG.panelId} .section-title {
           font-size: 11px;
           color: var(--panel-muted);
-          margin-bottom: 5px;
+          margin-bottom: 8px;
         }
         #${CONFIG.panelId} .status {
-          min-height: 26px;
+          min-height: 40px;
           word-break: break-word;
         }
         #${CONFIG.panelId} .field-row {
           display: grid;
           grid-template-columns: 1fr auto;
-          gap: 7px;
+          gap: 10px;
           align-items: center;
         }
         #${CONFIG.panelId} label {
           font-size: 12px;
           color: var(--panel-text);
         }
-        #${CONFIG.panelId} input[type="number"],
-        #${CONFIG.panelId} input[type="text"] {
+        #${CONFIG.panelId} input[type="number"] {
           width: 84px;
           border: 1px solid var(--panel-border);
           border-radius: 6px;
           background: var(--panel-input-bg);
           color: var(--panel-text);
-          padding: 5px 8px;
+          padding: 8px 10px;
           outline: none;
         }
-        #${CONFIG.panelId} input[type="number"]:focus,
-        #${CONFIG.panelId} input[type="text"]:focus {
+        #${CONFIG.panelId} input[type="number"]:focus {
           border-color: var(--panel-accent-strong);
           box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.14);
         }
-        #${CONFIG.panelId}[data-theme="light"] input[type="number"]:focus,
-        #${CONFIG.panelId}[data-theme="light"] input[type="text"]:focus {
+        #${CONFIG.panelId}[data-theme="light"] input[type="number"]:focus {
           box-shadow: 0 0 0 2px rgba(13, 148, 136, 0.14);
         }
         #${CONFIG.panelId} .hint {
-          margin-top: 4px;
+          margin-top: 8px;
           font-size: 11px;
           color: var(--panel-muted);
         }
         #${CONFIG.panelId} .actions {
           display: grid;
           grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 7px;
-          padding: 0 10px 9px;
+          gap: 10px;
+          padding: 0 14px 14px;
         }
         #${CONFIG.panelId} .action-btn {
           border: 0;
           border-radius: 6px;
-          padding: 7px 9px;
+          padding: 10px 12px;
           cursor: pointer;
           font-weight: 700;
         }
@@ -783,56 +640,24 @@
             <div class="status" data-role="status">空闲</div>
           </div>
         </div>
-        <div class="settings-grid">
-          <div class="section full-width">
-            <div class="section-card">
-              <div class="section-title">列表路径</div>
-              <div class="field-row">
-                <label for="ld-auto-reader-list-paths">扫描页面</label>
-                <input id="ld-auto-reader-list-paths" data-role="list-paths-input" type="text" placeholder="/new" />
-              </div>
-              <div class="hint" data-role="list-paths-hint"></div>
+        <div class="section">
+          <div class="section-card">
+            <div class="section-title">停留时间设置</div>
+            <div class="field-row">
+              <label for="ld-auto-reader-wait">每篇停留秒数</label>
+              <input id="ld-auto-reader-wait" data-role="wait-input" type="number" min="${CONFIG.minReviewWaitMs / 1000}" max="${CONFIG.maxReviewWaitMs / 1000}" step="1" />
             </div>
+            <div class="hint" data-role="wait-hint"></div>
           </div>
-          <div class="section">
-            <div class="section-card">
-              <div class="section-title">停留时间</div>
-              <div class="field-row">
-                <label for="ld-auto-reader-wait">每篇停留秒数</label>
-                <input id="ld-auto-reader-wait" data-role="wait-input" type="number" min="${CONFIG.minReviewWaitMs / 1000}" max="${CONFIG.maxReviewWaitMs / 1000}" step="1" />
-              </div>
-              <div class="hint" data-role="wait-hint"></div>
+        </div>
+        <div class="section">
+          <div class="section-card">
+            <div class="section-title">每轮浏览数量</div>
+            <div class="field-row">
+              <label for="ld-auto-reader-batch">每次开始浏览篇数</label>
+              <input id="ld-auto-reader-batch" data-role="batch-input" type="number" min="${CONFIG.minBatchLimit}" max="${CONFIG.maxBatchLimit}" step="1" />
             </div>
-          </div>
-          <div class="section">
-            <div class="section-card">
-              <div class="section-title">浏览数量</div>
-              <div class="field-row">
-                <label for="ld-auto-reader-batch">每轮浏览篇数</label>
-                <input id="ld-auto-reader-batch" data-role="batch-input" type="number" min="${CONFIG.minBatchLimit}" max="${CONFIG.maxBatchLimit}" step="1" />
-              </div>
-              <div class="hint" data-role="batch-hint"></div>
-            </div>
-          </div>
-          <div class="section">
-            <div class="section-card">
-              <div class="section-title">滚动次数</div>
-              <div class="field-row">
-                <label for="ld-auto-reader-scroll-passes">每篇滚动次数</label>
-                <input id="ld-auto-reader-scroll-passes" data-role="scroll-passes-input" type="number" min="${CONFIG.minConfigScrollPasses}" max="${CONFIG.maxConfigScrollPasses}" step="1" />
-              </div>
-              <div class="hint" data-role="scroll-passes-hint"></div>
-            </div>
-          </div>
-          <div class="section">
-            <div class="section-card">
-              <div class="section-title">滚动高度</div>
-              <div class="field-row">
-                <label for="ld-auto-reader-scroll-step">每次滚动像素</label>
-                <input id="ld-auto-reader-scroll-step" data-role="scroll-step-input" type="number" min="${CONFIG.minConfigScrollStepPx}" max="${CONFIG.maxConfigScrollStepPx}" step="10" />
-              </div>
-              <div class="hint" data-role="scroll-step-hint"></div>
-            </div>
+            <div class="hint" data-role="batch-hint"></div>
           </div>
         </div>
         <div class="actions">
@@ -854,12 +679,6 @@
     waitHintEl = panel.querySelector('[data-role="wait-hint"]');
     batchInputEl = panel.querySelector('[data-role="batch-input"]');
     batchHintEl = panel.querySelector('[data-role="batch-hint"]');
-    listPathsInputEl = panel.querySelector('[data-role="list-paths-input"]');
-    listPathsHintEl = panel.querySelector('[data-role="list-paths-hint"]');
-    scrollPassesInputEl = panel.querySelector('[data-role="scroll-passes-input"]');
-    scrollPassesHintEl = panel.querySelector('[data-role="scroll-passes-hint"]');
-    scrollStepInputEl = panel.querySelector('[data-role="scroll-step-input"]');
-    scrollStepHintEl = panel.querySelector('[data-role="scroll-step-hint"]');
     themeToggleEl = panel.querySelector('[data-role="theme"]');
     collapseToggleEl = panel.querySelector('[data-role="collapse"]');
     panelBodyEl = panel.querySelector('[data-role="panel-body"]');
@@ -886,41 +705,23 @@
       togglePanelCollapsed();
     });
 
-    bindLiveConfigInput(waitInputEl, (value, silent) => setReviewWaitMs(value, silent));
-    bindLiveConfigInput(batchInputEl, (value, silent) => setBatchLimit(value, silent));
-    bindLiveConfigInput(listPathsInputEl, (value, silent) => setListPaths(value, silent), 500);
-    bindLiveConfigInput(scrollPassesInputEl, (value, silent) => setScrollPasses(value, silent));
-    bindLiveConfigInput(scrollStepInputEl, (value, silent) => setScrollStepPx(value, silent));
-
-    bindPanelDrag();
-  }
-
-  function bindLiveConfigInput(input, applyValue, delayMs = 250) {
-    if (!input) return;
-
-    input.addEventListener('input', () => {
-      const previousTimer = inputSaveTimers.get(input);
-      if (previousTimer) clearTimeout(previousTimer);
-
-      const timer = setTimeout(() => {
-        inputSaveTimers.delete(input);
-        applyValue(input.value, true);
-      }, delayMs);
-
-      inputSaveTimers.set(input, timer);
+    waitInputEl.addEventListener('change', () => {
+      setReviewWaitMs(waitInputEl.value);
     });
 
-    const commit = () => {
-      const previousTimer = inputSaveTimers.get(input);
-      if (previousTimer) {
-        clearTimeout(previousTimer);
-        inputSaveTimers.delete(input);
-      }
-      applyValue(input.value, false);
-    };
+    waitInputEl.addEventListener('blur', () => {
+      setReviewWaitMs(waitInputEl.value);
+    });
 
-    input.addEventListener('change', commit);
-    input.addEventListener('blur', commit);
+    batchInputEl.addEventListener('change', () => {
+      setBatchLimit(batchInputEl.value);
+    });
+
+    batchInputEl.addEventListener('blur', () => {
+      setBatchLimit(batchInputEl.value);
+    });
+
+    bindPanelDrag();
   }
 
   function applyTheme() {
@@ -1051,94 +852,6 @@
         && Number.isFinite(position.left)
         && Number.isFinite(position.top),
     );
-  }
-
-  function normalizeListPaths(value) {
-    const source = Array.isArray(value) ? value : String(value || '').split(/[,，\s]+/);
-    const paths = source
-      .map((item) => String(item || '').trim())
-      .filter(Boolean)
-      .map((item) => {
-        try {
-          const parsed = new URL(item, location.origin);
-          return parsed.pathname.replace(/\/+$/, '') || '/';
-        } catch {
-          const withSlash = item.startsWith('/') ? item : `/${item}`;
-          return withSlash.replace(/\/+$/, '') || '/';
-        }
-      });
-
-    return [...new Set(paths)].slice(0, 10).length
-      ? [...new Set(paths)].slice(0, 10)
-      : [...CONFIG.defaultListPaths];
-  }
-
-  function getMaxScrollTop() {
-    const root = document.documentElement;
-    const body = document.body;
-    const scrollHeight = Math.max(
-      root ? root.scrollHeight : 0,
-      body ? body.scrollHeight : 0,
-    );
-    return Math.max(0, scrollHeight - window.innerHeight);
-  }
-
-  async function waitForPageStable(timeoutMs = CONFIG.pageStableTimeoutMs) {
-    const deadline = Date.now() + timeoutMs;
-    let lastHeight = getMaxScrollTop();
-    let stableChecks = 0;
-
-    while (Date.now() < deadline && state.running) {
-      await wait(CONFIG.pageStableCheckMs);
-
-      const currentHeight = getMaxScrollTop();
-      if (Math.abs(currentHeight - lastHeight) <= 8) {
-        stableChecks += 1;
-        if (stableChecks >= CONFIG.pageStableRequiredChecks) return true;
-      } else {
-        stableChecks = 0;
-        lastHeight = currentHeight;
-      }
-    }
-
-    return false;
-  }
-
-  function animateScrollTo(targetTop, durationMs) {
-    return new Promise((resolve) => {
-      const startTop = window.scrollY;
-      const maxScrollTop = getMaxScrollTop();
-      const safeTarget = clamp(targetTop, 0, maxScrollTop);
-      const distance = safeTarget - startTop;
-
-      if (Math.abs(distance) < 1 || durationMs <= 0 || !state.running) {
-        window.scrollTo(0, safeTarget);
-        resolve();
-        return;
-      }
-
-      const startedAt = performance.now();
-
-      const frame = (now) => {
-        if (!state.running) {
-          resolve();
-          return;
-        }
-
-        const progress = clamp((now - startedAt) / durationMs, 0, 1);
-        const eased = 1 - Math.pow(1 - progress, 3);
-        window.scrollTo(0, startTop + distance * eased);
-
-        if (progress < 1) {
-          requestAnimationFrame(frame);
-        } else {
-          window.scrollTo(0, safeTarget);
-          resolve();
-        }
-      };
-
-      requestAnimationFrame(frame);
-    });
   }
 
   function formatWaitMs(ms) {
