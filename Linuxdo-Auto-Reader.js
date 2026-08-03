@@ -210,7 +210,7 @@
         window.scrollY + stepPx,
       );
 
-      window.scrollTo({ top: nextTop, behavior: 'smooth' });
+      window.scrollTo({ top: nextTop, behavior: 'auto' });
       await wait(intervalMs);
 
       if (nextTop >= document.documentElement.scrollHeight - window.innerHeight - 20) {
